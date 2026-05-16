@@ -1,0 +1,138 @@
+import cv2
+import numpy as np
+import time
+
+# Import your predefined modules
+from realsense_depth import DepthCamera
+from mask_rcnn import MaskRCNN
+
+def calculate_motor_steps(target_height_mm, current_disc_height_mm):
+    """
+    Translates the physical height difference into NEMA 23 stepper pulses.
+    """
+    # Mechanical Constants of your Actuator
+    LEAD_SCREW_PITCH_MM = 5.0
+    MOTOR_STEPS_PER_REV = 200  # Standard 1.8 degree NEMA 23
+    MICROSTEPPING = 8          # Typical setting on a TB6600 driver for smooth motion
+    
+    PULSES_PER_REV = MOTOR_STEPS_PER_REV * MICROSTEPPING
+    MM_PER_PULSE = LEAD_SCREW_PITCH_MM / PULSES_PER_REV
+
+    # 1. Calculate the required movement (Delta H)
+    delta_h = target_height_mm - current_disc_height_mm
+    
+    # 2. Determine Direction
+    if delta_h > 0:
+        direction = "UP (Lifting)"
+    elif delta_h < 0:
+        direction = "DOWN (Lowering)"
+    else:
+        direction = "HOLD"
+
+    # 3. Calculate exact rotational pulses required
+    exact_pulses = abs(delta_h) / MM_PER_PULSE
+    
+    return int(exact_pulses), direction, delta_h
+
+def main():
+    print("--- Height-Adaptive Surgical Robot Initialization ---")
+    try:
+        h_c = float(input("Enter absolute camera lens height from floor (mm): "))
+        current_disc_height = float(input("Enter current height of the instrument disc (mm): "))
+        N = int(input("Enter number of vision frames to average (e.g., 10): "))
+    except ValueError:
+        print("Error: Numeric values required.")
+        return
+
+    # Camera Intrinsic Constants (Intel D435)
+    F_Y = 380.0  
+    C_Y = 360.0  
+
+    print("\n[1/3] Booting AI and Depth Sensors...")
+    dc = DepthCamera()
+    mrcnn = MaskRCNN()
+
+    height_matrix = np.zeros((N, 3))
+    frames_processed = 0
+
+    print(f"\n[2/3] Scanning Table Height for {N} frames...")
+    while frames_processed < N:
+        ret, depth_frame, color_frame = dc.get_frame()
+        if not ret:
+            continue
+
+        frame_height = color_frame.shape[0]
+        C_Y = frame_height / 2.0 
+
+        boxes, classes, contours, centers = mrcnn.detect_objects_mask(color_frame)
+        table_found = False
+        
+        for i in range(len(classes)):
+            if "table" in str(classes[i]).lower():
+                table_found = True
+                y1, x1, y2, x2 = boxes[i]
+                v_top = y1
+                v_bottom = y2
+
+                # Extract precise depth using the contour mask
+                mask = np.zeros_like(depth_frame, dtype=np.uint8)
+                cv2.drawContours(mask, [contours[i]], -1, 255, -1)
+                
+                table_depths = depth_frame[mask == 255]
+                valid_depths = table_depths[table_depths > 0]
+                
+                if len(valid_depths) == 0:
+                    continue
+                
+                avg_Z = np.mean(valid_depths)
+
+                # Inverse Pinhole Math
+                Y_top_relative = ((v_top - C_Y) * avg_Z) / F_Y
+                Y_bottom_relative = ((v_bottom - C_Y) * avg_Z) / F_Y
+
+                H_top = h_c - Y_top_relative
+                H_bottom = h_c - Y_bottom_relative
+
+                height_matrix[frames_processed] = [frames_processed + 1, H_top, H_bottom]
+                break 
+
+        if not table_found:
+            height_matrix[frames_processed] = [frames_processed + 1, 0, 0]
+
+        frames_processed += 1
+        time.sleep(0.05) 
+
+    # Cleanup vision resources
+    cv2.destroyAllWindows()
+    
+    # Process the Matrix
+    valid_rows = height_matrix[height_matrix[:, 1] > 0]
+    if len(valid_rows) == 0:
+        print("\nFATAL ERROR: Could not establish reliable table geometry. Actuator locked.")
+        return
+
+    final_target_height = np.mean(valid_rows[:, 1])
+    
+    print("\n[3/3] Executing Kinematic Calculations...")
+    print(f"Target Table Edge Height:  {final_target_height:.2f} mm")
+    print(f"Current Instrument Disc:   {current_disc_height:.2f} mm")
+    
+    # Translate to Motor Kinematics
+    required_pulses, direction, delta_mm = calculate_motor_steps(final_target_height, current_disc_height)
+    
+    print("-" * 40)
+    print("MOTOR DRIVER COMMANDS (TB6600 / GPIO):")
+    print(f"Required Translation: {delta_mm:+.2f} mm")
+    print(f"Motor Direction:      {direction}")
+    print(f"Step Pulses to Send:  {required_pulses} pulses")
+    print("-" * 40)
+    
+    if required_pulses > 0:
+        print("\n-> Disengaging electronic disc brake...")
+        print("-> Sending pulse train to NEMA 23...")
+        print("-> Actuator alignment complete. Engaging brake.")
+    else:
+        print("\n-> Disc is already aligned. Holding brake position.")
+
+if __name__ == "__main__":
+    main()

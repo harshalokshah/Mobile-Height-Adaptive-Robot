@@ -1,0 +1,14 @@
+/COM,ANSYS RELEASE 2023 R2           BUILD 23.2      UP20230531       01:45:31
+
+ *** WARNING ***                         CP =       0.797   TIME= 01:45:33
+ Element shape checking is currently inactive.  Issue SHPP,ON or         
+ SHPP,WARN to reactivate, if desired.                                    
+
+ *** WARNING ***                         CP =       0.812   TIME= 01:45:33
+ Meshes made up of 10 percent or more of SOLID185 tetrahedra are not     
+ recommended.                                                            
+
+ *** WARNING ***                         CP =       0.844   TIME= 01:45:33
+ Material number 2 (used by element 6117) should normally have at least  
+ one MP or one TB type command associated with it.  Output of energy by  
+ material may not be available.                                          

@@ -1,0 +1,122 @@
+import cv2
+import numpy as np
+
+# Import your predefined modules
+from realsense_depth import DepthCamera
+from mask_rcnn import MaskRCNN
+
+def main():
+    print("--- Real-Time Vision & Matrix Extraction ---")
+    try:
+        h_c = float(input("Enter absolute camera lens height from floor (mm): "))
+        N = int(input("Enter number of frames to record (N): "))
+    except ValueError:
+        print("Error: Numeric values required.")
+        return
+
+    # Camera Intrinsic Constants (Intel D435 approximations)
+    F_Y = 380.0  
+    C_Y = 360.0  
+
+    print("\nBooting RealSense and AI... Please wait.")
+    dc = DepthCamera()
+    mrcnn = MaskRCNN()
+
+    results_matrix = np.zeros((N, 3))
+    frames_recorded = 0
+    matrix_printed = False
+
+    print("\n[LIVE FEED ACTIVE] - Camera window is now open.")
+    print("Recording valid table frames in the background...")
+    print("Press 'q' in the video window to quit at any time.\n")
+
+    # Infinite loop to keep the video feed running in real-time
+    while True:
+        ret, depth_frame, color_frame = dc.get_frame()
+        if not ret:
+            continue
+
+        # Dynamically set optical center based on actual frame size
+        frame_height = color_frame.shape[0]
+        C_Y = frame_height / 2.0 
+
+        # Run AI Detection
+        boxes, classes, contours, centers = mrcnn.detect_objects_mask(color_frame)
+        
+        for i in range(len(classes)):
+            # Search for the table in the AI detection list
+            if "table" in str(classes[i]).lower():
+                y1, x1, y2, x2 = boxes[i]
+                contour = contours[i]
+
+                # --- 1. VISUAL: Draw the True AI Mask ---
+                # Create a transparent colored overlay to show EXACTLY what the AI sees
+                overlay = color_frame.copy()
+                cv2.drawContours(overlay, [contour], -1, (0, 255, 0), -1)  # Green fill
+                # Blend the overlay with the original frame (40% opacity)
+                cv2.addWeighted(overlay, 0.4, color_frame, 0.6, 0, color_frame)
+
+                # --- 2. MATH: Calculate Depths and Heights ---
+                # Create binary mask to extract precise depth inside the table contour
+                depth_mask = np.zeros_like(depth_frame, dtype=np.uint8)
+                cv2.drawContours(depth_mask, [contour], -1, 255, -1)
+                
+                # Filter out zero-depth errors (IR scatter)
+                valid_depths = depth_frame[(depth_mask == 255) & (depth_frame > 0)]
+                
+                if len(valid_depths) > 0:
+                    avg_Z = np.mean(valid_depths)
+                    
+                    # Inverse Pinhole Math for global coordinates
+                    Y_top_rel = ((y1 - C_Y) * avg_Z) / F_Y
+                    Y_bot_rel = ((y2 - C_Y) * avg_Z) / F_Y
+                    
+                    H_top = h_c - Y_top_rel
+                    H_bottom = h_c - Y_bot_rel
+                    
+                    # --- 3. DATA: Record to Matrix if needed ---
+                    if frames_recorded < N:
+                        results_matrix[frames_recorded] = [avg_Z, H_top, H_bottom]
+                        frames_recorded += 1
+                        print(f"Recorded frame {frames_recorded}/{N}")
+                    
+                    # --- 4. VISUAL: Draw Bounding Boxes and Text ---
+                    # Draw Optical Centerline
+                    cv2.line(color_frame, (0, int(C_Y)), (color_frame.shape[1], int(C_Y)), (255, 255, 0), 1)
+                    
+                    # Draw Bounding Box (Red outline)
+                    cv2.rectangle(color_frame, (x1, y1), (x2, y2), (0, 0, 255), 2)
+                    
+                    # Display Live Calculations on the video feed
+                    cv2.putText(color_frame, f"Z: {avg_Z:.1f}mm", (x1, y1 - 30), 
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+                    cv2.putText(color_frame, f"Top: {H_top:.1f}mm", (x1, y1 - 10), 
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+                    cv2.putText(color_frame, f"Bot: {H_bottom:.1f}mm", (x1, y2 + 20), 
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+                
+                # Break out of the for-loop since we found the table and processed it
+                break 
+                
+        # --- 5. TERMINAL OUTPUT: Print matrix once it hits N ---
+        if frames_recorded == N and not matrix_printed:
+            print("\n--- Final Output Matrix ---")
+            print("Format: [Depth_Z (mm), Top_Height (mm), Bottom_Height (mm)]")
+            np.set_printoptions(suppress=True, precision=2) 
+            print(results_matrix)
+            print("\nMatrix complete. Live feed is still running. Press 'q' to close.")
+            matrix_printed = True # Ensure it only prints once
+                
+        # --- 6. RENDER: Show the actual camera feed continuously ---
+        cv2.imshow("RealSense Live Tracker", color_frame)
+        
+        # Allow user to quit manually at any time
+        if cv2.waitKey(1) == ord('q'):
+            break
+
+    # Cleanup when user hits 'q'
+    cv2.destroyAllWindows()
+    print("Program Terminated.")
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,148 @@
+import cv2
+import numpy as np
+
+# Import your predefined modules
+from realsense_depth import DepthCamera
+from mask_rcnn import MaskRCNN
+
+def main():
+    print("--- Real-Time Vision & Matrix Extraction ---")
+    try:
+        h_c = float(input("Enter absolute camera lens height from floor (mm): "))
+        N = int(input("Enter number of frames to record (N): "))
+    except ValueError:
+        print("Error: Numeric values required.")
+        return
+
+    # Camera Intrinsic Constants (Intel D435 approximations)
+    F_Y = 380.0  
+    C_Y = 360.0  
+
+    print("\nBooting RealSense and AI... Please wait.")
+    dc = DepthCamera()
+    mrcnn = MaskRCNN()
+
+    results_matrix = np.zeros((N, 3))
+    frames_recorded = 0
+    matrix_printed = False
+
+    print("\n[LIVE FEED ACTIVE] - Camera window is now open.")
+    print("Recording valid table frames in the background...")
+    print("Press 'q' in the video window to quit at any time.\n")
+
+    # Infinite loop to keep the video feed running in real-time
+    # Infinite loop to keep the video feed running in real-time
+    while True:
+        ret, depth_frame, color_frame = dc.get_frame()
+        if not ret:
+            continue
+
+        frame_height = color_frame.shape[0]
+        C_Y = frame_height / 2.0 
+
+        # Run AI Detection
+        boxes, classes, contours, centers = mrcnn.detect_objects_mask(color_frame)
+        
+        # ==========================================
+        # DEBUG MODE: See what the AI actually thinks
+        # ==========================================
+        if len(classes) > 0:
+            # This will print to your terminal constantly.
+            # Look at it and see what words or numbers appear when you point it at the table!
+            print(f"DEBUG VISION: I see -> {classes}")
+
+        table_detected_in_this_frame = False
+
+        for i in range(len(classes)):
+            detected_obj = str(classes[i]).lower()
+
+            # We know your AI outputs 61.0 for the table
+            if "61" in detected_obj or "table" in detected_obj:
+                
+                table_detected_in_this_frame = True
+                
+                # Convert bounding box to integers
+                y1, x1, y2, x2 = map(int, boxes[i])
+                
+                # ==========================================
+                # THE FIX: Force the array into the exact 3D memory shape OpenCV demands
+                # ==========================================
+                try:
+                    contour = np.array(contours[i], dtype=np.int32).reshape((-1, 1, 2))
+                except Exception as e:
+                    print(f"Contour reshape failed, skipping frame: {e}")
+                    continue
+
+                # --- 1. VISUAL: Draw the True AI Mask ---
+                mask_overlay = np.zeros_like(color_frame, dtype=np.uint8)
+                cv2.drawContours(mask_overlay, [contour], -1, (0, 255, 0), cv2.FILLED)
+                cv2.addWeighted(mask_overlay, 0.4, color_frame, 1.0, 0, color_frame)
+
+                # --- 2. HIGH-CONTRAST BOUNDING BOX & TARGETING ---
+                cv2.rectangle(color_frame, (x1, y1), (x2, y2), (255, 0, 255), 3)
+                cv2.line(color_frame, (0, int(C_Y)), (color_frame.shape[1], int(C_Y)), (0, 255, 255), 2)
+                
+                table_center_x = int((x1 + x2) / 2)
+                table_center_y = int((y1 + y2) / 2)
+                cv2.drawMarker(color_frame, (table_center_x, table_center_y), (0, 0, 255), cv2.MARKER_CROSS, 20, 2)
+
+                # --- 3. MATH & DATA RECORDING ---
+                depth_mask = np.zeros_like(depth_frame, dtype=np.uint8)
+                cv2.drawContours(depth_mask, [contour], -1, 255, -1)
+                
+                # Filter out zero-depth errors (IR scatter)
+                valid_depths = depth_frame[(depth_mask == 255) & (depth_frame > 0)]
+                
+                if len(valid_depths) > 0:
+                    avg_Z = np.mean(valid_depths)
+                    
+                    Y_top_rel = ((y1 - C_Y) * avg_Z) / F_Y
+                    Y_bot_rel = ((y2 - C_Y) * avg_Z) / F_Y
+                    
+                    H_top = h_c - Y_top_rel
+                    H_bottom = h_c - Y_bot_rel
+                    
+                    if frames_recorded < N:
+                        results_matrix[frames_recorded] = [avg_Z, H_top, H_bottom]
+                        frames_recorded += 1
+                        print(f"Recorded frame {frames_recorded}/{N} | Depth: {avg_Z:.1f}mm")
+                    
+                    text_Z = f"Depth (Z): {avg_Z:.1f} mm"
+                    text_Top = f"Top Edge:  {H_top:.1f} mm"
+                    text_Bot = f"Bot Edge:  {H_bottom:.1f} mm"
+
+                    # Adding text background for visibility
+                    cv2.rectangle(color_frame, (x1, y1 - 60), (x1 + 250, y1), (0, 0, 0), -1)
+                    cv2.putText(color_frame, text_Z, (x1 + 5, y1 - 40), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+                    cv2.putText(color_frame, text_Top, (x1 + 5, y1 - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+                    
+                    cv2.rectangle(color_frame, (x1, y2 + 5), (x1 + 250, y2 + 30), (0, 0, 0), -1)
+                    cv2.putText(color_frame, text_Bot, (x1 + 5, y2 + 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+                
+                break
+        
+        if not table_detected_in_this_frame:
+             # Alert on screen if the AI lost the table
+             cv2.putText(color_frame, "TABLE LOST - WAITING...", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 255), 3)
+
+        # Print final matrix exactly once
+        if frames_recorded == N and not matrix_printed:
+            print("\n--- Final Output Matrix ---")
+            print("Format: [Depth_Z (mm), Top_Height (mm), Bottom_Height (mm)]")
+            np.set_printoptions(suppress=True, precision=2) 
+            print(results_matrix)
+            print("\nMatrix complete. Live feed is still running. Press 'q' to close.")
+            matrix_printed = True 
+                
+        # Show the highly detailed camera feed
+        cv2.imshow("RealSense Live Tracker", color_frame)
+        
+        if cv2.waitKey(1) == ord('q'):
+            break
+
+    # Cleanup when user hits 'q'
+    cv2.destroyAllWindows()
+    print("Program Terminated.")
+
+if __name__ == "__main__":
+    main()

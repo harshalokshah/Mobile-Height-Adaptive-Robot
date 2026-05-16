@@ -1,0 +1,82 @@
+import pyrealsense2 as rs
+import numpy as np
+import cv2
+import math
+
+# --- HARDWARE CONFIGURATION ---
+CAMERA_HEIGHT_M = 1.600  # 1600 mm
+CAMERA_PITCH_DEG = 25.0  # CHANGE THIS: The angle your camera is tilted DOWN
+camera_pitch_rad = math.radians(CAMERA_PITCH_DEG)
+
+# Initialize RealSense pipeline
+pipeline = rs.pipeline()
+config = rs.config()
+config.enable_stream(rs.stream.depth, 848, 480, rs.format.z16, 30)
+config.enable_stream(rs.stream.color, 848, 480, rs.format.bgr8, 30)
+profile = pipeline.start(config)
+
+align_to = rs.stream.color
+align = rs.align(align_to)
+
+color_profile = profile.get_stream(rs.stream.color)
+intrinsics = color_profile.as_video_stream_profile().get_intrinsics()
+
+# ArUco Setup
+aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+parameters = cv2.aruco.DetectorParameters()
+detector = cv2.aruco.ArucoDetector(aruco_dict, parameters)
+
+try:
+    while True:
+        frames = pipeline.wait_for_frames()
+        aligned_frames = align.process(frames)
+        depth_frame = aligned_frames.get_depth_frame()
+        color_frame = aligned_frames.get_color_frame()
+        
+        if not depth_frame or not color_frame:
+            continue
+
+        depth_image = np.asanyarray(depth_frame.get_data())
+        color_image = np.asanyarray(color_frame.get_data())
+
+        corners, ids, rejected = detector.detectMarkers(color_image)
+
+        if ids is not None:
+            c = corners[0][0]
+            center_x = int(np.mean(c[:, 0]))
+            center_y = int(np.mean(c[:, 1]))
+
+            # Get Raw Depth (Zc)
+            distance_Zc = depth_frame.get_distance(center_x, center_y)
+
+            # Deproject to get Local Camera Coordinates
+            point_3d = rs.rs2_deproject_pixel_to_point(intrinsics, [center_x, center_y], distance_Zc)
+            Xc = point_3d[0]
+            Yc = point_3d[1] # Local Y (positive is down relative to lens)
+            Zc = point_3d[2] # Local Depth
+
+            # --- CALCULATE TRUE HEIGHT FROM GROUND ---
+            # Using the rotation formula: H_true = H_c - (Zc*sin(theta) + Yc*cos(theta))
+            vertical_drop = (Zc * math.sin(camera_pitch_rad)) + (Yc * math.cos(camera_pitch_rad))
+            true_height_m = CAMERA_HEIGHT_M - vertical_drop
+
+            # Visual Feedback
+            cv2.aruco.drawDetectedMarkers(color_image, corners, ids)
+            cv2.circle(color_image, (center_x, center_y), 5, (0, 0, 255), -1)
+            
+            # Display Real-World Data
+            cv2.putText(color_image, f"Local Depth (Z): {Zc:.3f}m", (10, 30), 
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 2)
+            cv2.putText(color_image, f"True Height: {true_height_m:.3f}m", (10, 60), 
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+
+            # --- DISC BRAKE LOGIC EXMAPLE ---
+            # if true_height_m <= 0.500: # If carriage hits 500mm
+            #     engage_disc_brake()
+
+        cv2.imshow('Carriage Height Tracker', color_image)
+        if cv2.waitKey(1) & 0xFF == ord('q'):
+            break
+finally:
+    pipeline.stop()
+    cv2.destroyAllWindows()
