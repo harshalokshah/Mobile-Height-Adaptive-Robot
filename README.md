@@ -56,6 +56,3 @@ Powered by an **Intel RealSense D435i** RGB-D camera, the vision pipeline enable
 | **Algorithms** | 3D Depth Triangulation, Skeleton Keypoint Tracking, Facial Landmark Detection |
 
 ---
-      # Lead screw sizing, gear ratio, torque, and height geometry scripts
-├── vision-pipeline/         # RealSense D435i scripts (skeleton tracking, triangulation, alignment)
-└── docs/                    # Architecture diagrams, test logs, and project presentation
